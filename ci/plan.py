@@ -24,6 +24,12 @@ if sys.argv[1]=="prepare":
                                   "The final minimum is established when minimum-audited.txt is present."],check=True)
 assets = inventory()
 pending = [lane for lane in [*CASES,*BASE] if lane+"-audited.txt" not in assets]
+ref = os.environ.get("GITHUB_REF_NAME","main")
+if ref.startswith("case/"):
+    requested = ref.removeprefix("case/")
+    if requested not in [*CASES,*BASE]:
+        raise ValueError("Unknown proof case branch")
+    pending = [lane for lane in pending if lane==requested]
 print("Groups awaiting a hosted axiom audit:",pending,flush=True)
 with open(os.environ["GITHUB_OUTPUT"],"a") as out:
     out.write("pending="+json.dumps(pending,separators=(",",":"))+"\n")

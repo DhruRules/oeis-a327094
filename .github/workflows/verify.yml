@@ -3,11 +3,7 @@ run-name: A327094 hosted Lean replay, interval ${{ inputs.interval || '1' }}
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'proof-source.zip'
-      - 'ci/**'
-      - '.github/workflows/verify.yml'
+    branches: [main, 'case/*']
   workflow_dispatch:
     inputs:
       interval:
@@ -21,7 +17,7 @@ on:
 
 permissions: {}
 concurrency:
-  group: a327094-lean-verification
+  group: ${{ startsWith(github.ref_name, 'case/') && github.ref_name || 'a327094-lean-verification' }}
   cancel-in-progress: false
 env:
   GH_TOKEN: ${{ github.token }}
@@ -48,6 +44,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.pending != '[]' && github.event.repository.visibility == 'public'
     name: Check ${{ matrix.group }}
+    concurrency:
+      group: a327094-check-${{ matrix.group }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       max-parallel: 10
@@ -72,7 +71,7 @@ jobs:
 
   finish:
     needs: [plan, cases]
-    if: always() && github.event.repository.visibility == 'public' && needs.plan.result == 'success' && (needs.cases.result == 'success' || needs.cases.result == 'skipped')
+    if: always() && github.ref_name == 'main' && github.event.repository.visibility == 'public' && needs.plan.result == 'success' && (needs.cases.result == 'success' || needs.cases.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:

@@ -83,6 +83,12 @@ class Checkpoints:
                                     raise ValueError("Incomplete object for "+m)
                                 dst.write(head)
                                 shutil.copyfileobj(src,dst)
+                        variant = self.objects/"checked-source"/Path(*m.split(".")).with_suffix(".lean")
+                        member = variant.relative_to(self.objects).as_posix()
+                        if member in z.NameToInfo:
+                            variant.parent.mkdir(parents=True,exist_ok=True)
+                            with z.open(member) as source,variant.open("wb") as dst:
+                                shutil.copyfileobj(source,dst)
                         done.add(m)
                 archive.unlink()
         print(f"Restored {len(done)}/{len(required)} required modules from GitHub",flush=True)
@@ -100,6 +106,9 @@ class Checkpoints:
                 for m in modules:
                     for f in files(self.objects,m):
                         z.write(f, f.relative_to(self.objects).as_posix())
+                    variant = self.objects/"checked-source"/Path(*m.split(".")).with_suffix(".lean")
+                    if variant.is_file():
+                        z.write(variant,variant.relative_to(self.objects).as_posix())
             if archive.stat().st_size >= 1900*1024**2:
                 if len(modules)==1:
                     raise ValueError("A single module exceeds the release asset limit")

@@ -10,7 +10,8 @@ import sys
 import time
 
 from checkpoints import Checkpoints, files
-from source import EXACT, MINIMUM, REPO, TAG, Project
+from source import EXACT, MINIMUM, PRIORITY, REPO, TAG, Project
+from split_checks import split_checks
 
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 OBJECTS = Path(os.environ.get("RUNNER_TEMP","."))/"a327094-objects"
@@ -24,12 +25,24 @@ def lean_env():
     return env
 
 
-def compile_one(project, m, mb, deadline):
+def compile_one(project, m, mb, deadline, small_checks=False):
     source = project.path(m)
     with TemporaryDirectory(dir=OBJECTS) as tmp:
+        input_root = project.root
+        variant = None
+        if small_checks:
+            original = source.read_text()
+            reduced = split_checks(original)
+            if reduced!=original:
+                input_root = Path(tmp)/"source"
+                source = input_root/source.relative_to(project.root)
+                source.parent.mkdir(parents=True,exist_ok=True)
+                source.write_text(reduced)
+                variant = source
+                print("Checking one state at a time in "+m,flush=True)
         temporary = files(Path(tmp),m)
         temporary[0].parent.mkdir(parents=True,exist_ok=True)
-        cmd = ["lean","-j1","-M",str(mb),"-R",str(project.root),"-o",str(temporary[0]),str(source)]
+        cmd = ["lean","-j1","-M",str(mb),"-R",str(input_root),"-o",str(temporary[0]),str(source)]
         start = time.monotonic()
         try:
             res = subprocess.run(cmd,cwd=project.root,env=lean_env(),stdout=subprocess.PIPE,
@@ -49,6 +62,10 @@ def compile_one(project, m, mb, deadline):
         for new,dest in zip(temporary,files(OBJECTS,m),strict=True):
             dest.parent.mkdir(parents=True,exist_ok=True)
             os.replace(new,dest)
+        if variant is not None:
+            destination = OBJECTS/"checked-source"/variant.relative_to(input_root)
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            os.replace(variant,destination)
         elapsed = time.monotonic()-start
         if elapsed>=60:
             print(f"Checked {m} in {elapsed:.0f} s",flush=True)
@@ -105,7 +122,10 @@ def run(project, lane, minutes):
         for p in parents[m]:
             children[p].append(m)
     # Give a large geometrical subproof an early turn to measure whether it fits.
-    hard = max(required,key=lambda m:(project.sizes[m],m))
+    priority = PRIORITY.get(lane,"")
+    if priority and priority not in required:
+        raise ValueError("The priority module is outside this case")
+    hard = priority or max(required,key=lambda m:(project.sizes[m],m))
     early = project.closure([hard])
     ready = {m for m in required-done if parents[m]<=done}
     queued = []
@@ -124,17 +144,19 @@ def run(project, lane, minutes):
             if now < cutoff and not failure:
                 if queued and not active:
                     m = queued.pop(0)
-                    active[pool.submit(compile_one,project,m,13000,deadline)] = (m,13000)
+                    active[pool.submit(compile_one,project,m,13000,deadline,True)] = (m,13000)
                     retried.add(m)
                 if not queued:
                     budget = 13200-sum(size for _,size in active.values())
                     for m in sorted(ready,key=lambda m:(m not in early,-len(children[m]),project.sizes[m],m)):
-                        size = reservation(project,m)
+                        size = 13000 if m==priority else reservation(project,m)
                         if len(active)>=3 or budget<3600:
                             break
                         if size>budget:
                             continue
-                        active[pool.submit(compile_one,project,m,size,deadline)] = (m,size)
+                        active[pool.submit(compile_one,project,m,size,deadline,m==priority)] = (m,size)
+                        if m==priority:
+                            retried.add(m)
                         ready.remove(m)
                         budget -= size
             if not active:
@@ -156,7 +178,7 @@ def run(project, lane, minutes):
                     failure = f"{m} ({status}): {log}"
                     print(failure,flush=True)
             now = time.monotonic()
-            if fresh and (len(fresh)>=400 or now-last_saved>=25*60):
+            if fresh and (len(fresh)>=400 or priority in fresh or now-last_saved>=25*60):
                 checkpoints.publish(fresh)
                 fresh = []
                 last_saved = now
