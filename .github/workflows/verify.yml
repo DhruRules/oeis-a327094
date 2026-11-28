@@ -1,0 +1,105 @@
+name: Verify A327094 in Lean
+run-name: A327094 hosted Lean replay, interval ${{ inputs.interval || '1' }}
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proof-source.zip'
+      - 'ci/**'
+      - '.github/workflows/verify.yml'
+  workflow_dispatch:
+    inputs:
+      interval:
+        description: Hosted replay interval
+        default: '1'
+        type: string
+      expected_commit:
+        description: Commit selected by the preceding interval
+        required: false
+        type: string
+
+permissions: {}
+concurrency:
+  group: a327094-lean-verification
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  PYTHONUNBUFFERED: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  plan:
+    if: github.repository == 'DhruRules/oeis-a327094' && github.event.repository.visibility == 'public' && (!inputs.expected_commit || inputs.expected_commit == github.sha)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    outputs:
+      pending: ${{ steps.plan.outputs.pending }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: plan
+        run: python3 ci/plan.py prepare
+
+  cases:
+    needs: plan
+    if: needs.plan.outputs.pending != '[]' && github.event.repository.visibility == 'public'
+    name: Check ${{ matrix.group }}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.pending) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install the pinned Lean and Mathlib
+        run: bash ci/setup.sh
+      - name: Check and checkpoint the case
+        env:
+          LANE: ${{ matrix.group }}
+        run: |
+          cd "$PROOF_PROJECT"
+          lake env python3 "$GITHUB_WORKSPACE/ci/replay.py" "$LANE" 235
+
+  finish:
+    needs: [plan, cases]
+    if: always() && github.event.repository.visibility == 'public' && needs.plan.result == 'success' && (needs.cases.result == 'success' || needs.cases.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: check
+        run: python3 ci/plan.py inspect
+      - if: steps.check.outputs.pending == '[]' && steps.check.outputs.final != 'true'
+        run: bash ci/setup.sh
+      - name: Typecheck the unrestricted minimum and inspect its axioms
+        if: steps.check.outputs.pending == '[]' && steps.check.outputs.final != 'true'
+        run: |
+          cd "$PROOF_PROJECT"
+          lake env python3 "$GITHUB_WORKSPACE/ci/replay.py" final 85
+      - name: Continue unfinished cases on hosted runners
+        if: steps.check.outputs.pending != '[]'
+        env:
+          INTERVAL: ${{ inputs.interval || '1' }}
+        run: |
+          [[ "$INTERVAL" =~ ^[1-9][0-9]*$ ]]
+          if (( INTERVAL >= 12 )); then
+            echo "Reached the interval limit. The prerelease preserves all completed modules."
+            exit 1
+          fi
+          gh workflow run verify.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f interval="$((INTERVAL + 1))" -f expected_commit="$GITHUB_SHA"

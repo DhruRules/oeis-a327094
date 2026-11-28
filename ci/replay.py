@@ -1,0 +1,191 @@
+"""Check Lean modules from source and assemble their audited result across hosted jobs."""
+from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import os
+import re
+import subprocess
+import sys
+import time
+
+from checkpoints import Checkpoints, files
+from source import EXACT, MINIMUM, REPO, TAG, Project
+
+ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
+OBJECTS = Path(os.environ.get("RUNNER_TEMP","."))/"a327094-objects"
+
+
+def lean_env():
+    env = os.environ.copy()
+    for name in ("GH_TOKEN","GITHUB_TOKEN"):
+        env.pop(name,None)
+    env["LEAN_PATH"] = str(OBJECTS) + os.pathsep + env.get("LEAN_PATH","")
+    return env
+
+
+def compile_one(project, m, mb, deadline):
+    source = project.path(m)
+    with TemporaryDirectory(dir=OBJECTS) as tmp:
+        temporary = files(Path(tmp),m)
+        temporary[0].parent.mkdir(parents=True,exist_ok=True)
+        cmd = ["lean","-j1","-M",str(mb),"-R",str(project.root),"-o",str(temporary[0]),str(source)]
+        start = time.monotonic()
+        try:
+            res = subprocess.run(cmd,cwd=project.root,env=lean_env(),stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT,timeout=max(1,deadline-start))
+        except subprocess.TimeoutExpired:
+            return "cutoff",""
+        log = res.stdout.decode(errors="replace")
+        if res.returncode:
+            low = log.lower()
+            if res.returncode in (-9,137) or any(x in low for x in ("memory_exception","excessive memory","out of memory","std::bad_alloc")):
+                return "memory",log[-2500:]
+            return "error",log[-6000:]
+        for path in temporary:
+            with path.open("rb") as f:
+                if f.read(5)!=b"olean":
+                    raise ValueError("Incomplete compiler output for "+m)
+        for new,dest in zip(temporary,files(OBJECTS,m),strict=True):
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            os.replace(new,dest)
+        elapsed = time.monotonic()-start
+        if elapsed>=60:
+            print(f"Checked {m} in {elapsed:.0f} s",flush=True)
+        return "ok",""
+
+
+def reservation(project,m):
+    n = project.sizes[m]
+    if n>85000:
+        return 9600
+    if n>28000:
+        return 5400
+    return 3600
+
+
+def audit(project, lane, roots):
+    if lane=="final":
+        source = (project.root/"AuditMinimum.lean").read_text()
+        expected = {"A327094.full_minimum","A327094.eleventhTerm_eq_37"}
+    else:
+        expected = {m+".excluded" for m in roots if re.search(r"36H\d",m)}
+        source = "module\n" + "".join("import "+m+"\n" for m in roots)
+        source += "".join(f"#check {d}\n#print axioms {d}\n" for d in sorted(expected))
+    run = subprocess.run(["lean","-j1","--stdin"],input=source,text=True,env=lean_env(),
+                         cwd=project.root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    print(run.stdout,flush=True)
+    run.check_returncode()
+    found = {}
+    for name,values in re.findall(r"'([\w.]+)' depends on axioms:\s*\[([^\]]*)\]",run.stdout):
+        found[name] = {a.strip() for a in values.split(",") if a.strip()}
+    for name in re.findall(r"'([\w.]+)' does not depend on any axioms",run.stdout):
+        found[name] = set()
+    if not expected or set(found)!=expected or any(values-ALLOWED for values in found.values()):
+        raise ValueError("Unexpected declaration or axiom in the Lean audit")
+    return run.stdout
+
+
+def run(project, lane, minutes):
+    roots = project.roots(lane)
+    required = project.closure(roots)
+    OBJECTS.mkdir(parents=True,exist_ok=True)
+    checkpoints = Checkpoints(lane,OBJECTS)
+    done = checkpoints.restore(required)
+    if lane=="final":
+        missing_inputs = required-done-{MINIMUM,EXACT}
+        if missing_inputs:
+            raise ValueError(f"Missing {len(missing_inputs)} previously checked inputs: {sorted(missing_inputs)[:8]}")
+    parents = {m:project.parents(m) for m in required}
+    for m in done:
+        if not parents[m]<=done:
+            raise ValueError("Incomplete checkpoint dependency closure at "+m)
+    children = defaultdict(list)
+    for m in required:
+        for p in parents[m]:
+            children[p].append(m)
+    # Give a large geometrical subproof an early turn to measure whether it fits.
+    hard = max(required,key=lambda m:(project.sizes[m],m))
+    early = project.closure([hard])
+    ready = {m for m in required-done if parents[m]<=done}
+    queued = []
+    retried = set()
+    active = {}
+    fresh = []
+    initial = len(done)
+    start = last_saved = last_log = time.monotonic()
+    cutoff = start+60*minutes
+    deadline = cutoff+12*60
+    failure = None
+    print(f"{lane} needs {len(required)} modules; large input {hard} has {project.sizes[hard]:,} bytes",flush=True)
+    with ThreadPoolExecutor(3) as pool:
+        while active or ready or queued:
+            now = time.monotonic()
+            if now < cutoff and not failure:
+                if queued and not active:
+                    m = queued.pop(0)
+                    active[pool.submit(compile_one,project,m,13000,deadline)] = (m,13000)
+                    retried.add(m)
+                if not queued:
+                    budget = 13200-sum(size for _,size in active.values())
+                    for m in sorted(ready,key=lambda m:(m not in early,-len(children[m]),project.sizes[m],m)):
+                        size = reservation(project,m)
+                        if len(active)>=3 or budget<3600:
+                            break
+                        if size>budget:
+                            continue
+                        active[pool.submit(compile_one,project,m,size,deadline)] = (m,size)
+                        ready.remove(m)
+                        budget -= size
+            if not active:
+                break
+            completed,_ = wait(active,timeout=12,return_when=FIRST_COMPLETED)
+            for f in completed:
+                m,_ = active.pop(f)
+                status,log = f.result()
+                if status=="ok":
+                    done.add(m)
+                    fresh.append(m)
+                    for child in children[m]:
+                        if child not in done and parents[child]<=done:
+                            ready.add(child)
+                elif status=="memory" and m not in retried:
+                    print(f"{m} will retry alone with 13 GB",flush=True)
+                    queued.append(m)
+                elif status!="cutoff":
+                    failure = f"{m} ({status}): {log}"
+                    print(failure,flush=True)
+            now = time.monotonic()
+            if fresh and (len(fresh)>=400 or now-last_saved>=25*60):
+                checkpoints.publish(fresh)
+                fresh = []
+                last_saved = now
+            if now-last_log>=60:
+                print(f"{lane}: {len(done)}/{len(required)} checked after {(now-start)/60:.1f} min; "
+                      f"active: {', '.join(m for m,_ in active.values())}",flush=True)
+                last_log=now
+    checkpoints.publish(fresh)
+    if failure:
+        raise RuntimeError(failure)
+    complete = len(done)==len(required)
+    transcript = audit(project,lane,roots) if complete else ""
+    if not complete and len(done)==initial:
+        raise RuntimeError("This interval produced no additional checked modules")
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+        f.write(f"### {lane}\n\n{len(done):,} of {len(required):,} required project modules checked. "
+                f"This job checked {len(done)-initial:,} new modules.\n")
+        if transcript:
+            f.write("\n```text\n"+transcript+"\n```\n")
+    if complete:
+        marker = Path(os.environ["RUNNER_TEMP"])/(("minimum" if lane=="final" else lane)+"-audited.txt")
+        marker.write_text(transcript)
+        # Once published for this exact source version the same result is reusable.
+        subprocess.run(["gh","release","upload",TAG,str(marker),"--repo",REPO,"--clobber"],check=True)
+    if not complete:
+        print(f"Saved progress for the next hosted interval; {len(required)-len(done)} modules remain",flush=True)
+    else:
+        print(f"Lean audit passed for {lane}",flush=True)
+
+
+if __name__=="__main__":
+    run(Project(Path.cwd()),sys.argv[1],int(sys.argv[2]))

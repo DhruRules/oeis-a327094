@@ -1,0 +1,116 @@
+"""Publish and restore compiled project modules from this public proof's GitHub prerelease."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import os
+import re
+import shutil
+import subprocess
+import zipfile
+
+from source import REPO, SOURCE_SHA, TAG, digest
+
+EXTENSIONS = (".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig")
+MODULE = re.compile(r"A327094(?:\.\w+)+\Z", re.ASCII)
+BOT = "github-actions[bot]"
+
+
+def files(objects, module):
+    base = objects.joinpath(*module.split("."))
+    return [base.with_suffix(ext) for ext in EXTENSIONS]
+
+
+def gh(*args):
+    return subprocess.check_output(["gh", *args], text=True)
+
+
+def inventory():
+    release_id = gh("api", f"repos/{REPO}/releases/tags/{TAG}", "--jq", ".id").strip()
+    data = gh("api", "--paginate", f"repos/{REPO}/releases/{release_id}/assets?per_page=100",
+              "--jq", ".[] | [.name, .digest, .uploader.login] | @tsv")
+    items = {}
+    for line in data.splitlines():
+        name, checksum, user = line.split("\t")
+        if user == BOT and re.fullmatch(r"sha256:[a-f0-9]{64}",checksum):
+            items[name] = checksum[7:]
+    return items
+
+
+def download(name, expected, destination):
+    url = f"https://github.com/{REPO}/releases/download/{TAG}/{name}"
+    subprocess.run(["curl","-fsSL","--retry","4","--retry-all-errors","-o",destination,url],check=True)
+    if digest(destination) != expected:
+        raise ValueError("GitHub asset digest mismatch for "+name)
+
+
+class Checkpoints:
+    def __init__(self, lane, objects):
+        self.lane = lane
+        self.objects = objects
+        self.number = 0
+        self.run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+
+    def restore(self, required):
+        done = set()
+        assets = inventory()
+        indexes = sorted((name for name in assets if name.endswith(".index.json")),
+                         key=lambda n: (not n.startswith(self.lane+"-"),n))
+        with TemporaryDirectory() as temp:
+            temp = Path(temp)
+            for name in indexes:
+                bundle = name.removesuffix(".index.json")+".zip"
+                if bundle not in assets:
+                    continue
+                index = temp/"index.json"
+                download(name,assets[name],index)
+                manifest = json.loads(index.read_bytes())
+                if manifest["source"]!=SOURCE_SHA or manifest["sha256"]!=assets[bundle]:
+                    raise ValueError("Unmatched checkpoint "+name)
+                wanted = (set(manifest["modules"]) & required) - done
+                if not wanted:
+                    continue
+                archive = temp/"modules.zip"
+                download(bundle, assets[bundle], archive)
+                with zipfile.ZipFile(archive) as z:
+                    for m in sorted(wanted):
+                        if not MODULE.fullmatch(m):
+                            raise ValueError("Invalid module name")
+                        for f in files(self.objects,m):
+                            f.parent.mkdir(parents=True,exist_ok=True)
+                            with z.open(f.relative_to(self.objects).as_posix()) as src, f.open("wb") as dst:
+                                head = src.read(5)
+                                if head!=b"olean":
+                                    raise ValueError("Incomplete object for "+m)
+                                dst.write(head)
+                                shutil.copyfileobj(src,dst)
+                        done.add(m)
+                archive.unlink()
+        print(f"Restored {len(done)}/{len(required)} required modules from GitHub",flush=True)
+        return done
+
+    def publish(self, modules):
+        if not modules:
+            return
+        self.number += 1
+        stem = f"{self.lane}-{self.run}-{self.number:04}"
+        with TemporaryDirectory() as temp:
+            temp = Path(temp)
+            archive = temp/(stem+".zip")
+            with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+                for m in modules:
+                    for f in files(self.objects,m):
+                        z.write(f, f.relative_to(self.objects).as_posix())
+            if archive.stat().st_size >= 1900*1024**2:
+                if len(modules)==1:
+                    raise ValueError("A single module exceeds the release asset limit")
+                mid = len(modules)//2
+                self.publish(modules[:mid])
+                self.publish(modules[mid:])
+                return
+            index = temp/(stem+".index.json")
+            index.write_text(json.dumps({"source":SOURCE_SHA,"sha256":digest(archive),
+                                         "commit":os.environ["GITHUB_SHA"],"modules":modules}))
+            # The index appears only after all bytes of its matching bundle are published.
+            for f in (archive,index):
+                subprocess.run(["gh","release","upload",TAG,str(f),"--repo",REPO],check=True)
+            print(f"Saved {len(modules)} checked modules ({archive.stat().st_size//1048576} MiB) in {stem}",flush=True)
