@@ -48,12 +48,13 @@ class Checkpoints:
         self.lane = lane
         self.objects = objects
         self.number = 0
+        self.inspected = set()
         self.run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
 
     def restore(self, required):
         done = set()
         assets = inventory()
-        indexes = sorted((name for name in assets if name.endswith(".index.json")),
+        indexes = sorted((name for name in assets if name.endswith(".index.json") and name not in self.inspected),
                          key=lambda n: (not n.startswith(self.lane+"-"),n))
         with TemporaryDirectory() as temp:
             temp = Path(temp)
@@ -68,6 +69,7 @@ class Checkpoints:
                     raise ValueError("Unmatched checkpoint "+name)
                 wanted = (set(manifest["modules"]) & required) - done
                 if not wanted:
+                    self.inspected.add(name)
                     continue
                 archive = temp/"modules.zip"
                 download(bundle, assets[bundle], archive)
@@ -91,6 +93,7 @@ class Checkpoints:
                                 shutil.copyfileobj(source,dst)
                         done.add(m)
                 archive.unlink()
+                self.inspected.add(name)
         print(f"Restored {len(done)}/{len(required)} required modules from GitHub",flush=True)
         return done
 

@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+import zlib
 
 from checkpoints import Checkpoints, files
 from source import EXACT, MINIMUM, PRIORITY, REPO, TAG, Project
@@ -127,13 +128,16 @@ def run(project, lane, minutes):
         raise ValueError("The priority module is outside this case")
     hard = priority or max(required,key=lambda m:(project.sizes[m],m))
     early = project.closure([hard])
+    lane_order = {m:zlib.crc32((lane+"/"+m).encode()) for m in required}
     ready = {m for m in required-done if parents[m]<=done}
     queued = []
     retried = set()
     active = {}
     fresh = []
     initial = len(done)
+    locally_checked = 0
     start = last_saved = last_log = time.monotonic()
+    next_exchange = start + 18*60
     cutoff = start+60*minutes
     deadline = cutoff+12*60
     failure = None
@@ -141,14 +145,29 @@ def run(project, lane, minutes):
     with ThreadPoolExecutor(3) as pool:
         while active or ready or queued:
             now = time.monotonic()
-            if now < cutoff and not failure:
+            if now >= next_exchange and not active and now < cutoff and not failure:
+                checkpoints.publish(fresh)
+                fresh = []
+                received = checkpoints.restore(required-done)
+                done.update(received)
+                for m in received:
+                    if not parents[m]<=done:
+                        raise ValueError("Incomplete live checkpoint dependency closure at "+m)
+                queued = [m for m in queued if m not in done]
+                ready = {m for m in required-done-set(queued) if parents[m]<=done}
+                last_saved = time.monotonic()
+                next_exchange = last_saved + 18*60
+                if received:
+                    print(f"{lane} reused {len(received)} newly checked modules from the other hosted jobs",flush=True)
+            if now < cutoff and now < next_exchange and not failure:
                 if queued and not active:
                     m = queued.pop(0)
                     active[pool.submit(compile_one,project,m,13000,deadline,True)] = (m,13000)
                     retried.add(m)
                 if not queued:
                     budget = 13200-sum(size for _,size in active.values())
-                    for m in sorted(ready,key=lambda m:(m not in early,-len(children[m]),project.sizes[m],m)):
+                    for m in sorted(ready,key=lambda m:(m not in early,-len(children[m]),
+                                                       project.sizes[m]//8192,lane_order[m],m)):
                         size = 13000 if m==priority else reservation(project,m)
                         if len(active)>=3 or budget<3600:
                             break
@@ -168,6 +187,7 @@ def run(project, lane, minutes):
                 if status=="ok":
                     done.add(m)
                     fresh.append(m)
+                    locally_checked += 1
                     for child in children[m]:
                         if child not in done and parents[child]<=done:
                             ready.add(child)
@@ -195,7 +215,7 @@ def run(project, lane, minutes):
         raise RuntimeError("This interval produced no additional checked modules")
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
         f.write(f"### {lane}\n\n{len(done):,} of {len(required):,} required project modules checked. "
-                f"This job checked {len(done)-initial:,} new modules.\n")
+                f"This job compiled and checked {locally_checked:,} new modules.\n")
         if transcript:
             f.write("\n```text\n"+transcript+"\n```\n")
     if complete:

@@ -6,6 +6,8 @@ The source candidate pins Lean 4.33.1 and the exact Mathlib revision. Before thi
 
 The workflow checks each of the five cases separately and rebuilds the previously checked cases from source. It uses standard GitHub-hosted Ubuntu runners in this public repository. The prerelease stores compiled modules, their checksums, and case-level axiom audits. Later jobs restore them and continue. Individual intervals can finish while the overall proof is still in progress.
 
+During a long run, the workers publish finished modules and import newly checked dependencies from one another. Each worker waits for its active compiler processes to finish before it imports a checkpoint.
+
 For an interval check that exceeds the runner's memory allowance, the hosted build can check each search state separately and join the results with Lean's interval-append theorem. The original theorem statement is preserved. Each checkpoint that uses this change includes the exact Lean source under `checked-source/`, alongside the checked objects.
 
 The final job checks both `A327094.full_minimum : A327094.IsMinimumArea 11 37` and `A327094.eleventhTerm_eq_37 : A327094.eleventhTerm = 37`. A successful final audit publishes `minimum-audited.txt` with the actual declarations and their axioms. [Hosted runs](https://github.com/DhruRules/oeis-a327094/actions/workflows/verify.yml) · [Verification checkpoints](https://github.com/DhruRules/oeis-a327094/releases)
