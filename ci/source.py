@@ -4,7 +4,7 @@ import hashlib
 import re
 import zipfile
 
-from pages import RECHECKS
+from pages import CAPACITY, RECHECKS
 
 SOURCE_SHA = "8b79556ba433bd363f9e28196625cc52aed076174cd34954a362c9916a7f2a52"
 REPO = "DhruRules/oeis-a327094"
@@ -19,7 +19,8 @@ CASES = {
     "h10-row5": "A327094.Run36H10Y4Narrow",
 }
 BASE = ["base-h7", "base-h8-9", "base-h10", "base-h11", "base-h12-13"]
-PRIORITY = {"h9-row5": "A327094.CapacityW16H9Group073806c447bd"}
+PRIORITY = {"h9-row5": "A327094.CapacityW16H9Group073806c447bd",
+            "repair-capacity": CAPACITY + "Pages.Outer000"}
 IMP = re.compile(rb"^(?:public )?(?:meta )?import (A327094(?:\.\w+)*)\s*$", re.M)
 
 

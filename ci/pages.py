@@ -75,6 +75,54 @@ def split_capacity(text):
     return data + "\n" + "\n".join("private " + f for f in facts) + "\n" + finish
 
 
+def split_second_placements(page, data):
+    """Prove a single outer placement by covering every choice of the second piece."""
+    options = re.search(r"def choices1 : SelectedRowForms.Options (\d+) (\d+) budgets :=\n"
+                        r"  SelectedRowForms.select budgets \S+ \[([\d, ]+)\] reason1", data)
+    layout = re.search(r"def hostedTest \(k : Nat\) := SelectedRowForms.exhausts (\[[\d, ]+\]) "
+                       r"\[choices1(, choices\d+)*\]", data)
+    if not options or not layout:
+        raise ValueError("Missing the second capacity placement family")
+    width, height, ids = options.groups()
+    count = len(re.findall(r"\d+", ids))
+    indices = layout[1]
+    rest = "[" + ", ".join(re.findall(r"choices\d+", layout[0])[1:]) + "]"
+    imports_and_options, original = page.split("theorem hostedOuter", 1)
+    helper = (
+        f"private def hostedPair (i j : Nat) :=\n"
+        f"  SelectedRowForms.exhausts (W := {width}) (h := {height}) (r := budgets) {indices} {rest}\n"
+        f"    (AlignedRowForms.meet {height} (choices0.domains[i]?.getD []) (choices1.domains[j]?.getD []))\n\n"
+        f"private theorem hostedSecondCount : choices1.domains.length = {count} := by decide +kernel\n\n"
+        "private theorem hostedList {α : Type} (xs : List α) (fallback : α) (f : α → Bool) {n : Nat}\n"
+        "    (length : xs.length = n) (each : Lines.Between (fun k => f (xs[k]?.getD fallback)) 0 n) :\n"
+        "    xs.all f = true := by\n"
+        "  apply List.all_eq_true.mpr\n  intro a member\n"
+        "  obtain ⟨k,hk,rfl⟩ := List.mem_iff_getElem.mp member\n"
+        "  simpa [hk] using each k (Nat.zero_le _) (length ▸ hk)\n\n")
+    declaration = re.compile(r"theorem hostedOuter(\d+) : Lines.Between hostedTest (\d+) (\d+) :=\n"
+                             r"  Lines.between_of_test \(by decide \+kernel\)")
+    def factor(match):
+        i, start, end = map(int, match.groups())
+        if i != start or end != start+1:
+            raise ValueError("Unexpected outer placement interval")
+        chunks, names = [], []
+        for lo in range(0, count, 4):
+            name = f"hostedPair{i}At{lo}"
+            chunks.append(f"private theorem {name} : Lines.Between (hostedPair {i}) {lo} {min(lo+4,count)} :=\n"
+                          "  Lines.between_of_test (by decide +kernel)")
+            names.append(name)
+        chunks.append(f"theorem hostedOuter{i} : Lines.Between hostedTest {i} {end} := by\n"
+                      f"  have pairs : Lines.Between (hostedPair {i}) 0 {count} := {join(names)}\n"
+                      f"  intro k lo hi\n  have eq : k = {i} := by omega\n  subst k\n"
+                      "  apply Bool.or_eq_true_iff.mpr\n"
+                      "  exact Or.inr (hostedList choices1.domains [] _ hostedSecondCount pairs)")
+        return "\n\n".join(chunks)
+    converted, hits = declaration.subn(factor, "theorem hostedOuter" + original)
+    if not hits:
+        raise ValueError("Missing the outer placement checks")
+    return imports_and_options + helper + converted
+
+
 def replay_pages(text):
     preamble, body = text.split(SECTION, 1)
     blocks = list(NAMESPACE.finditer(body))

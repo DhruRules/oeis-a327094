@@ -11,7 +11,7 @@ import time
 import zlib
 
 from checkpoints import Checkpoints, files
-from pages import RECHECKS, prepare, split_capacity
+from pages import CAPACITY, RECHECKS, prepare, split_capacity, split_second_placements
 from source import EXACT, MINIMUM, PRIORITY, REPO, TAG, Project
 from split_checks import split_checks
 
@@ -34,7 +34,10 @@ def compile_one(project, m, mb, deadline, small_checks=False):
         variant = None
         if small_checks:
             original = source.read_text()
-            reduced = split_capacity(split_checks(original))
+            if m.startswith(CAPACITY+"Pages.Outer"):
+                reduced = split_second_placements(original,project.path(CAPACITY+"Pages.Data").read_text())
+            else:
+                reduced = split_capacity(split_checks(original))
             if reduced!=original:
                 input_root = Path(tmp)/"source"
                 source = input_root/source.relative_to(project.root)

@@ -5,12 +5,31 @@ import re
 import unittest
 import zipfile
 
-from pages import CAPACITY, REPLAY, NAMESPACE, capacity_pages, replay_pages, split_capacity
+from pages import CAPACITY, REPLAY, NAMESPACE, capacity_pages, replay_pages, split_capacity, split_second_placements
 from source import IMP
 from split_checks import BETWEEN
 
 
 class ProofPages(unittest.TestCase):
+    def test_second_placement_coverage(self):
+        archive = Path(__file__).resolve().parents[1] / "proof-source.zip"
+        with zipfile.ZipFile(archive) as z:
+            raw = z.read(CAPACITY.replace(".", "/") + ".lean").decode().replace("\r\n", "\n")
+        modules = capacity_pages(raw)
+        data = modules[CAPACITY+"Pages.Data"]
+        count = len(re.search(r"SelectedRowForms\.select budgets \S+ \[([\d, ]+)\] reason1", data)[1].split(","))
+        units = {}
+        for name, page in modules.items():
+            if not name.startswith(CAPACITY + "Pages.Outer"):
+                continue
+            nested = split_second_placements(page, data)
+            self.assertEqual(IMP.findall(page.encode()), IMP.findall(nested.encode()))
+            for i, lo, hi in re.findall(r"private theorem \w+ : Lines.Between \(hostedPair (\d+)\) (\d+) (\d+)", nested):
+                units.setdefault(int(i), []).extend(range(int(lo), int(hi)))
+        self.assertEqual(sorted(units), list(range(52)))
+        for placements in units.values():
+            self.assertEqual(placements, list(range(count)))
+
     def test_capacity_fallback(self):
         archive = Path(__file__).resolve().parents[1] / "proof-source.zip"
         with zipfile.ZipFile(archive) as z:
