@@ -5,11 +5,13 @@ from split_checks import BETWEEN, split_checks
 
 CAPACITY = "A327094.CapacityW16H9Group7617e9cf16d3"
 REPLAY = "A327094.Replay.CompactNarrow36H9Y4Planar_814cc2c9cf9f"
+BATCH = "A327094.Joint36H8Y1Planar0032.BatchSet000"
 CAPACITY_PARTS = ("capacity-part-1", "capacity-part-2", "capacity-part-3")
 RECHECKS = {
     "repair-capacity": (CAPACITY, [CAPACITY + ".impossible"]),
     "repair-replay": (REPLAY, ["A327094.CompactNarrow36H9Y4Planar0235.impossible",
                               "A327094.CompactNarrow36H9Y4Planar0236.impossible"]),
+    "repair-base-batch": (BATCH, [BATCH.rsplit(".", 1)[0] + f".range{i}" for i in range(30)]),
 }
 SECTION = "@[expose] public section"
 NAMESPACE = re.compile(r"(?ms)^namespace (A327094\.\w+)\n(.*?)^end \1$")
@@ -176,9 +178,21 @@ def replay_pages(text):
     return outputs
 
 
+def batch_pages(text):
+    ranges = list(BETWEEN.finditer(text))
+    if not ranges or any(text[a.end():b.start()].strip() for a, b in zip(ranges, ranges[1:])):
+        raise ValueError("Expected an independent batch of range proofs")
+    header, end = text[:ranges[0].start()], text[ranges[-1].end():]
+    if end.strip() != "end "+BATCH.rsplit(".", 1)[0] or re.search(r"(?m)^(?:private )?(?:def|theorem) ", header):
+        raise ValueError("The batch contains declarations beyond its ranges")
+    outputs = {BATCH+"Pages."+m[1].capitalize(): header + split_checks(m[0]) + end for m in ranges}
+    outputs[BATCH] = "module\n\n" + imports(outputs)
+    return outputs
+
+
 def prepare(project):
     generated = set()
-    for target, make in ((CAPACITY, capacity_pages), (REPLAY, replay_pages)):
+    for target, make in ((CAPACITY, capacity_pages), (REPLAY, replay_pages), (BATCH, batch_pages)):
         contents = make(project.path(target).read_text())
         for name, source in contents.items():
             path = project.path(name)

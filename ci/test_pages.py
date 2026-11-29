@@ -5,12 +5,36 @@ import re
 import unittest
 import zipfile
 
-from pages import CAPACITY, REPLAY, NAMESPACE, capacity_pages, replay_pages, split_capacity, split_second_placements
+from pages import BATCH, CAPACITY, REPLAY, NAMESPACE, batch_pages, capacity_pages, replay_pages, split_capacity, split_second_placements
+from replay import closed_modules
 from source import IMP
 from split_checks import BETWEEN
 
 
 class ProofPages(unittest.TestCase):
+    def test_base_batch_ranges(self):
+        archive = Path(__file__).resolve().parents[1] / "proof-source.zip"
+        with zipfile.ZipFile(archive) as z:
+            raw = z.read(BATCH.replace(".", "/") + ".lean").decode().replace("\r\n", "\n")
+        modules = batch_pages(raw)
+        imports = {p.decode() for p in IMP.findall(modules[BATCH].encode())}
+        self.assertEqual(imports, modules.keys()-{BATCH})
+        covered = []
+        for r in BETWEEN.finditer(raw):
+            part = modules[BATCH+"Pages."+r[1].capitalize()]
+            self.assertIn("theorem "+r[1]+" :", part)
+            units = [int(n) for n in re.findall(r"private theorem \w+ : A327094.Lines.Between test (\d+) \d+", part)]
+            self.assertEqual(units, list(range(int(r[3]), int(r[4]))))
+            covered.extend(units)
+        self.assertEqual(covered, list(range(239)))
+
+    def test_old_checkpoint_with_missing_page(self):
+        parents = {"table":set(), "page":{"table"}, "batch":{"page"}, "case":{"batch"}, "other":{"table"}}
+        children = {p:[m for m in parents if p in parents[m]] for p in parents}
+        known = {"table", "batch", "case", "other"}
+        self.assertEqual(closed_modules(known,parents,children), {"table","other"})
+        self.assertEqual(closed_modules(set(parents),parents,children), set(parents))
+
     def test_second_placement_coverage(self):
         archive = Path(__file__).resolve().parents[1] / "proof-source.zip"
         with zipfile.ZipFile(archive) as z:

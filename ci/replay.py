@@ -116,6 +116,17 @@ def audit(project, lane, roots):
     return run.stdout
 
 
+def closed_modules(modules, parents, children):
+    """Rebuild any cached descendant whose current page dependencies are unavailable."""
+    todo = [m for m in modules if not parents[m] <= modules]
+    while todo:
+        m = todo.pop()
+        if m in modules:
+            modules.remove(m)
+            todo.extend(children[m])
+    return modules
+
+
 def run(project, lane, minutes):
     project.generated = prepare(project)
     roots = project.roots(lane)
@@ -134,14 +145,12 @@ def run(project, lane, minutes):
         if m not in current_only:
             current_only.add(m)
             todo.extend(children[m])
-    done = checkpoints.restore(required,current_only)
+    expected_imports = {m:parents[m] for m in project.generated & required}
+    done = closed_modules(checkpoints.restore(required,current_only,expected_imports),parents,children)
     if lane=="final":
         missing_inputs = required-done-{MINIMUM,EXACT}
         if missing_inputs:
             raise ValueError(f"Missing {len(missing_inputs)} previously checked inputs: {sorted(missing_inputs)[:8]}")
-    for m in done:
-        if not parents[m]<=done:
-            raise ValueError("Incomplete checkpoint dependency closure at "+m)
     # Give a large geometrical subproof an early turn to measure whether it fits.
     priority = PRIORITY.get(lane,"")
     if priority and priority not in required:
@@ -170,12 +179,11 @@ def run(project, lane, minutes):
             if now >= next_exchange and not active and now < cutoff and not stop:
                 checkpoints.publish(fresh)
                 fresh = []
-                received = checkpoints.restore(required-done,current_only)
+                received = checkpoints.restore(required-done,current_only,expected_imports)
+                received = closed_modules(done|received,parents,children)-done
                 done.update(received)
                 for m in received:
                     failures.pop(m,None)
-                    if not parents[m]<=done:
-                        raise ValueError("Incomplete live checkpoint dependency closure at "+m)
                 queued = [m for m in queued if m not in done]
                 ready = {m for m in required-done-set(queued)-failures.keys() if parents[m]<=done}
                 last_saved = time.monotonic()

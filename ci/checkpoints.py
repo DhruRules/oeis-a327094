@@ -8,12 +8,13 @@ import shutil
 import subprocess
 import zipfile
 
-from source import REPO, SOURCE_SHA, TAG, digest
+from source import IMP, REPO, SOURCE_SHA, TAG, digest
 
 EXTENSIONS = (".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig")
 MODULE = re.compile(r"A327094(?:\.\w+)+\Z", re.ASCII)
 BOT = "github-actions[bot]"
-INDEX = ".pages-v1.json"
+INDEX = ".pages-v2.json"
+PREVIOUS = ".pages-v1.json"
 LEGACY = ".index.json"
 
 
@@ -59,16 +60,16 @@ class Checkpoints:
             report.write_text("\n\n".join(failures.values()))
             subprocess.run(["gh","release","upload",TAG,str(report),"--repo",REPO,"--clobber"],check=True)
 
-    def restore(self, required, current_only=frozenset()):
+    def restore(self, required, current_only=frozenset(), expected_imports=None):
         done = set()
         assets = inventory()
-        indexes = sorted((name for name in assets if name.endswith((INDEX,LEGACY)) and name not in self.inspected),
+        indexes = sorted((name for name in assets if name.endswith((INDEX,PREVIOUS,LEGACY)) and name not in self.inspected),
                          key=lambda n: (not n.endswith(INDEX),not n.startswith(self.lane+"-"),n))
         with TemporaryDirectory() as temp:
             temp = Path(temp)
             for name in indexes:
-                legacy = name.endswith(LEGACY)
-                bundle = name.removesuffix(LEGACY if legacy else INDEX)+".zip"
+                extension = next(ext for ext in (INDEX,PREVIOUS,LEGACY) if name.endswith(ext))
+                bundle = name.removesuffix(extension)+".zip"
                 if bundle not in assets:
                     continue
                 index = temp/"index.json"
@@ -77,7 +78,7 @@ class Checkpoints:
                 if manifest["source"]!=SOURCE_SHA or manifest["sha256"]!=assets[bundle]:
                     raise ValueError("Unmatched checkpoint "+name)
                 wanted = (set(manifest["modules"]) & required) - done
-                if legacy:
+                if extension==LEGACY:
                     wanted -= current_only
                 if not wanted:
                     self.inspected.add(name)
@@ -88,6 +89,14 @@ class Checkpoints:
                     for m in sorted(wanted):
                         if not MODULE.fullmatch(m):
                             raise ValueError("Invalid module name")
+                        variant = self.objects/"checked-source"/Path(*m.split(".")).with_suffix(".lean")
+                        member = variant.relative_to(self.objects).as_posix()
+                        if expected_imports is not None and m in expected_imports:
+                            if member not in z.NameToInfo:
+                                continue
+                            imports = {p.decode() for p in IMP.findall(z.read(member))}
+                            if imports != expected_imports[m]:
+                                continue
                         for f in files(self.objects,m):
                             f.parent.mkdir(parents=True,exist_ok=True)
                             with z.open(f.relative_to(self.objects).as_posix()) as src, f.open("wb") as dst:
@@ -96,8 +105,6 @@ class Checkpoints:
                                     raise ValueError("Incomplete object for "+m)
                                 dst.write(head)
                                 shutil.copyfileobj(src,dst)
-                        variant = self.objects/"checked-source"/Path(*m.split(".")).with_suffix(".lean")
-                        member = variant.relative_to(self.objects).as_posix()
                         if member in z.NameToInfo:
                             variant.parent.mkdir(parents=True,exist_ok=True)
                             with z.open(member) as source,variant.open("wb") as dst:
