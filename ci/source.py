@@ -4,6 +4,8 @@ import hashlib
 import re
 import zipfile
 
+from pages import RECHECKS
+
 SOURCE_SHA = "8b79556ba433bd363f9e28196625cc52aed076174cd34954a362c9916a7f2a52"
 REPO = "DhruRules/oeis-a327094"
 TAG = "lean-4.33.1-" + SOURCE_SHA[:12]
@@ -54,6 +56,8 @@ class Project:
         return self.deps[name]
 
     def roots(self, lane):
+        if lane in RECHECKS:
+            return [RECHECKS[lane][0]]
         original = self.parents(MINIMUM)
         if not set(CASES.values()) <= original or len(original) != 27:
             raise ValueError("Expected all 26 case exclusions and the assembly theorem")

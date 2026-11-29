@@ -11,6 +11,7 @@ import time
 import zlib
 
 from checkpoints import Checkpoints, files
+from pages import RECHECKS, prepare
 from source import EXACT, MINIMUM, PRIORITY, REPO, TAG, Project
 from split_checks import split_checks
 
@@ -63,10 +64,10 @@ def compile_one(project, m, mb, deadline, small_checks=False):
         for new,dest in zip(temporary,files(OBJECTS,m),strict=True):
             dest.parent.mkdir(parents=True,exist_ok=True)
             os.replace(new,dest)
-        if variant is not None:
-            destination = OBJECTS/"checked-source"/variant.relative_to(input_root)
+        if variant is not None or m in project.generated:
+            destination = OBJECTS/"checked-source"/source.relative_to(input_root)
             destination.parent.mkdir(parents=True,exist_ok=True)
-            os.replace(variant,destination)
+            destination.write_bytes(source.read_bytes())
         elapsed = time.monotonic()-start
         if elapsed>=60:
             print(f"Checked {m} in {elapsed:.0f} s",flush=True)
@@ -87,7 +88,8 @@ def audit(project, lane, roots):
         source = (project.root/"AuditMinimum.lean").read_text()
         expected = {"A327094.full_minimum","A327094.eleventhTerm_eq_37"}
     else:
-        expected = {m+".excluded" for m in roots if re.search(r"36H\d",m)}
+        expected = (set(RECHECKS[lane][1]) if lane in RECHECKS else
+                    {m+".excluded" for m in roots if re.search(r"36H\d",m)})
         source = "module\n" + "".join("import "+m+"\n" for m in roots)
         source += "".join(f"#check {d}\n#print axioms {d}\n" for d in sorted(expected))
     run = subprocess.run(["lean","-j1","--stdin"],input=source,text=True,env=lean_env(),
@@ -105,23 +107,31 @@ def audit(project, lane, roots):
 
 
 def run(project, lane, minutes):
+    project.generated = prepare(project)
     roots = project.roots(lane)
     required = project.closure(roots)
     OBJECTS.mkdir(parents=True,exist_ok=True)
     checkpoints = Checkpoints(lane,OBJECTS)
-    done = checkpoints.restore(required)
-    if lane=="final":
-        missing_inputs = required-done-{MINIMUM,EXACT}
-        if missing_inputs:
-            raise ValueError(f"Missing {len(missing_inputs)} previously checked inputs: {sorted(missing_inputs)[:8]}")
     parents = {m:project.parents(m) for m in required}
-    for m in done:
-        if not parents[m]<=done:
-            raise ValueError("Incomplete checkpoint dependency closure at "+m)
     children = defaultdict(list)
     for m in required:
         for p in parents[m]:
             children[p].append(m)
+    current_only = set()
+    todo = list(project.generated & required)
+    while todo:
+        m = todo.pop()
+        if m not in current_only:
+            current_only.add(m)
+            todo.extend(children[m])
+    done = checkpoints.restore(required,current_only)
+    if lane=="final":
+        missing_inputs = required-done-{MINIMUM,EXACT}
+        if missing_inputs:
+            raise ValueError(f"Missing {len(missing_inputs)} previously checked inputs: {sorted(missing_inputs)[:8]}")
+    for m in done:
+        if not parents[m]<=done:
+            raise ValueError("Incomplete checkpoint dependency closure at "+m)
     # Give a large geometrical subproof an early turn to measure whether it fits.
     priority = PRIORITY.get(lane,"")
     if priority and priority not in required:
@@ -148,7 +158,7 @@ def run(project, lane, minutes):
             if now >= next_exchange and not active and now < cutoff and not failure:
                 checkpoints.publish(fresh)
                 fresh = []
-                received = checkpoints.restore(required-done)
+                received = checkpoints.restore(required-done,current_only)
                 done.update(received)
                 for m in received:
                     if not parents[m]<=done:

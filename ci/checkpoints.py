@@ -13,6 +13,8 @@ from source import REPO, SOURCE_SHA, TAG, digest
 EXTENSIONS = (".olean", ".olean.private", ".olean.server", ".ir", ".ir.sig")
 MODULE = re.compile(r"A327094(?:\.\w+)+\Z", re.ASCII)
 BOT = "github-actions[bot]"
+INDEX = ".pages-v1.json"
+LEGACY = ".index.json"
 
 
 def files(objects, module):
@@ -51,15 +53,16 @@ class Checkpoints:
         self.inspected = set()
         self.run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
 
-    def restore(self, required):
+    def restore(self, required, current_only=frozenset()):
         done = set()
         assets = inventory()
-        indexes = sorted((name for name in assets if name.endswith(".index.json") and name not in self.inspected),
-                         key=lambda n: (not n.startswith(self.lane+"-"),n))
+        indexes = sorted((name for name in assets if name.endswith((INDEX,LEGACY)) and name not in self.inspected),
+                         key=lambda n: (not n.endswith(INDEX),not n.startswith(self.lane+"-"),n))
         with TemporaryDirectory() as temp:
             temp = Path(temp)
             for name in indexes:
-                bundle = name.removesuffix(".index.json")+".zip"
+                legacy = name.endswith(LEGACY)
+                bundle = name.removesuffix(LEGACY if legacy else INDEX)+".zip"
                 if bundle not in assets:
                     continue
                 index = temp/"index.json"
@@ -68,6 +71,8 @@ class Checkpoints:
                 if manifest["source"]!=SOURCE_SHA or manifest["sha256"]!=assets[bundle]:
                     raise ValueError("Unmatched checkpoint "+name)
                 wanted = (set(manifest["modules"]) & required) - done
+                if legacy:
+                    wanted -= current_only
                 if not wanted:
                     self.inspected.add(name)
                     continue
@@ -119,7 +124,8 @@ class Checkpoints:
                 self.publish(modules[:mid])
                 self.publish(modules[mid:])
                 return
-            index = temp/(stem+".index.json")
+            # Legacy workers cannot restore a module together with its new page imports.
+            index = temp/(stem+INDEX)
             index.write_text(json.dumps({"source":SOURCE_SHA,"sha256":digest(archive),
                                          "commit":os.environ["GITHUB_SHA"],"modules":modules}))
             # The index appears only after all bytes of its matching bundle are published.

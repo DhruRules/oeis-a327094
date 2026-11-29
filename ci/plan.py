@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from checkpoints import inventory
+from pages import RECHECKS
 from source import BASE, CASES, REPO, SOURCE_SHA, TAG, digest
 
 if os.environ["GITHUB_REPOSITORY"]!=REPO:
@@ -27,9 +28,9 @@ pending = [lane for lane in [*CASES,*BASE] if lane+"-audited.txt" not in assets]
 ref = os.environ.get("GITHUB_REF_NAME","main")
 if ref.startswith("case/"):
     requested = ref.removeprefix("case/")
-    if requested not in [*CASES,*BASE]:
+    if requested not in [*CASES,*BASE,*RECHECKS]:
         raise ValueError("Unknown proof case branch")
-    pending = [lane for lane in pending if lane==requested]
+    pending = [requested] if requested+"-audited.txt" not in assets else []
 print("Groups awaiting a hosted axiom audit:",pending,flush=True)
 with open(os.environ["GITHUB_OUTPUT"],"a") as out:
     out.write("pending="+json.dumps(pending,separators=(",",":"))+"\n")
