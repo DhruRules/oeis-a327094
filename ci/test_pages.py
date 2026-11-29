@@ -5,12 +5,31 @@ import re
 import unittest
 import zipfile
 
-from pages import CAPACITY, REPLAY, NAMESPACE, capacity_pages, replay_pages
+from pages import CAPACITY, REPLAY, NAMESPACE, capacity_pages, replay_pages, split_capacity
 from source import IMP
 from split_checks import BETWEEN
 
 
 class ProofPages(unittest.TestCase):
+    def test_capacity_fallback(self):
+        archive = Path(__file__).resolve().parents[1] / "proof-source.zip"
+        with zipfile.ZipFile(archive) as z:
+            for f in z.namelist():
+                if not re.fullmatch(r"A327094/CapacityW\d+H\d+Group[0-9a-f]+(?:Vectors)?\.lean", f):
+                    continue
+                raw = z.read(f).decode().replace("\r\n", "\n")
+                checked = split_capacity(raw)
+                if "  SelectedRowForms.impossible groups " not in raw:
+                    self.assertEqual(raw, checked)
+                    continue
+                with self.subTest(module=f):
+                    first = re.search(r"SelectedRowForms\.select budgets \S+ \[([\d, ]*)\] reason0", raw)
+                    count = len(re.findall(r"\d+", first[1]))
+                    units = list(map(int, re.findall(r"private theorem hostedOuter(\d+) :", checked)))
+                    self.assertEqual(units, list(range(count)))
+                    self.assertIn("hostedAll idx desc", checked)
+                    self.assertEqual(IMP.findall(raw.encode()), IMP.findall(checked.encode()))
+
     def test_public_declarations_and_exhaustive_intervals(self):
         archive = Path(__file__).resolve().parents[1] / "proof-source.zip"
         with zipfile.ZipFile(archive) as z:

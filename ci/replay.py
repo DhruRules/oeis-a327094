@@ -11,7 +11,7 @@ import time
 import zlib
 
 from checkpoints import Checkpoints, files
-from pages import RECHECKS, prepare
+from pages import RECHECKS, prepare, split_capacity
 from source import EXACT, MINIMUM, PRIORITY, REPO, TAG, Project
 from split_checks import split_checks
 
@@ -34,14 +34,14 @@ def compile_one(project, m, mb, deadline, small_checks=False):
         variant = None
         if small_checks:
             original = source.read_text()
-            reduced = split_checks(original)
+            reduced = split_capacity(split_checks(original))
             if reduced!=original:
                 input_root = Path(tmp)/"source"
                 source = input_root/source.relative_to(project.root)
                 source.parent.mkdir(parents=True,exist_ok=True)
                 source.write_text(reduced)
                 variant = source
-                print("Checking one state at a time in "+m,flush=True)
+                print("Checking individual states or placements in "+m,flush=True)
         temporary = files(Path(tmp),m)
         temporary[0].parent.mkdir(parents=True,exist_ok=True)
         cmd = ["lean","-j1","-M",str(mb),"-R",str(input_root),"-o",str(temporary[0]),str(source)]
@@ -150,26 +150,28 @@ def run(project, lane, minutes):
     next_exchange = start + 18*60
     cutoff = start+60*minutes
     deadline = cutoff+12*60
-    failure = None
+    failures = {}
     print(f"{lane} needs {len(required)} modules; large input {hard} has {project.sizes[hard]:,} bytes",flush=True)
     with ThreadPoolExecutor(3) as pool:
         while active or ready or queued:
             now = time.monotonic()
-            if now >= next_exchange and not active and now < cutoff and not failure:
+            stop = bool(failures) and (lane in RECHECKS or lane=="final")
+            if now >= next_exchange and not active and now < cutoff and not stop:
                 checkpoints.publish(fresh)
                 fresh = []
                 received = checkpoints.restore(required-done,current_only)
                 done.update(received)
                 for m in received:
+                    failures.pop(m,None)
                     if not parents[m]<=done:
                         raise ValueError("Incomplete live checkpoint dependency closure at "+m)
                 queued = [m for m in queued if m not in done]
-                ready = {m for m in required-done-set(queued) if parents[m]<=done}
+                ready = {m for m in required-done-set(queued)-failures.keys() if parents[m]<=done}
                 last_saved = time.monotonic()
                 next_exchange = last_saved + 18*60
                 if received:
                     print(f"{lane} reused {len(received)} newly checked modules from the other hosted jobs",flush=True)
-            if now < cutoff and now < next_exchange and not failure:
+            if now < cutoff and now < next_exchange and not stop:
                 if queued and not active:
                     m = queued.pop(0)
                     active[pool.submit(compile_one,project,m,13000,deadline,True)] = (m,13000)
@@ -199,14 +201,18 @@ def run(project, lane, minutes):
                     fresh.append(m)
                     locally_checked += 1
                     for child in children[m]:
-                        if child not in done and parents[child]<=done:
+                        if child not in done and child not in failures and parents[child]<=done:
                             ready.add(child)
                 elif status=="memory" and m not in retried:
                     print(f"{m} will retry alone with 13 GB",flush=True)
                     queued.append(m)
                 elif status!="cutoff":
-                    failure = f"{m} ({status}): {log}"
-                    print(failure,flush=True)
+                    failures[m] = f"{m} ({status}): {log}"
+                    print(failures[m],flush=True)
+                    checkpoints.publish(fresh)
+                    fresh = []
+                    last_saved = time.monotonic()
+                    checkpoints.report_failures(failures)
             now = time.monotonic()
             if fresh and (len(fresh)>=400 or priority in fresh or now-last_saved>=25*60):
                 checkpoints.publish(fresh)
@@ -217,8 +223,8 @@ def run(project, lane, minutes):
                       f"active: {', '.join(m for m,_ in active.values())}",flush=True)
                 last_log=now
     checkpoints.publish(fresh)
-    if failure:
-        raise RuntimeError(failure)
+    if failures:
+        raise RuntimeError("\n".join(failures.values()))
     complete = len(done)==len(required)
     transcript = audit(project,lane,roots) if complete else ""
     if not complete and len(done)==initial:

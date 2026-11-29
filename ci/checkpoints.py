@@ -53,6 +53,12 @@ class Checkpoints:
         self.inspected = set()
         self.run = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
 
+    def report_failures(self, failures):
+        with TemporaryDirectory() as tmp:
+            report = Path(tmp)/(f"{self.lane}-{self.run}-errors.txt")
+            report.write_text("\n\n".join(failures.values()))
+            subprocess.run(["gh","release","upload",TAG,str(report),"--repo",REPO,"--clobber"],check=True)
+
     def restore(self, required, current_only=frozenset()):
         done = set()
         assets = inventory()

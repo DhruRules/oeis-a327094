@@ -19,7 +19,7 @@ CASES = {
     "h10-row5": "A327094.Run36H10Y4Narrow",
 }
 BASE = ["base-h7", "base-h8-9", "base-h10", "base-h11", "base-h12-13"]
-PRIORITY = {"h9-row5": "A327094.Replay.CompactNarrow36H9Y4Planar_abf3d35b010d"}
+PRIORITY = {"h9-row5": "A327094.CapacityW16H9Group073806c447bd"}
 IMP = re.compile(rb"^(?:public )?(?:meta )?import (A327094(?:\.\w+)*)\s*$", re.M)
 
 

@@ -5,7 +5,6 @@ from split_checks import BETWEEN, split_checks
 
 CAPACITY = "A327094.CapacityW16H9Group7617e9cf16d3"
 REPLAY = "A327094.Replay.CompactNarrow36H9Y4Planar_814cc2c9cf9f"
-PAGED = (CAPACITY, REPLAY)
 RECHECKS = {
     "repair-capacity": (CAPACITY, [CAPACITY + ".impossible"]),
     "repair-replay": (REPLAY, ["A327094.CompactNarrow36H9Y4Planar0235.impossible",
@@ -26,43 +25,54 @@ def join(names):
     return f"(A327094.Lines.Between.append {join(names[:mid])} {join(names[mid:])})"
 
 
-def capacity_pages(text):
+CAPACITY_NS = re.compile(r"(?m)^namespace (A327094\.CapacityW\d+H\d+Group[0-9a-f]+(?:Vectors)?)$")
+
+
+def capacity_parts(text, target):
     head, theorem = text.split("theorem impossible ", 1)
     signature, call = theorem.split("  SelectedRowForms.impossible groups ", 1)
-    match = re.fullmatch(r"\(by decide\) (\[[\d, ]+\]) choices0 (\[choices1, choices2\]) "
-                         r"\(by decide \+kernel\) idx desc box ww hu rows\s+end " + re.escape(CAPACITY), call.strip())
+    match = re.fullmatch(r"\(by decide\) (\[[\d, ]+\]) choices0 (\[(?:choices\d+(?:, choices\d+)*)?\]) "
+                         r"\(by decide \+kernel\) idx desc box ww hu rows\s+end " + re.escape(target), call.strip())
     if not match:
         raise ValueError("Unrecognized capacity theorem")
     indices, rest = match.groups()
     selected = re.search(r"SelectedRowForms\.select budgets \S+ \[([\d, ]+)\] reason0", head)
-    count = len(selected[1].split(","))
+    count = len(re.findall(r"\d+", selected[1]))
     test = f"SelectedRowForms.exhausts {indices} {rest}"
-    data = CAPACITY + "Pages.Data"
-    end = f"\nend {CAPACITY}\n"
-    header = f"\n{SECTION}\nnamespace {CAPACITY}\nset_option maxHeartbeats 0\nset_option maxRecDepth 100000\n\n"
-    outputs = {data: head +
-               f"def hostedTest (k : Nat) := {test} (choices0.domains[k]?.getD [])\n\n"
-               f"theorem hostedCount : choices0.domains.length = {count} := by decide +kernel\n" + end}
-    pages, units = [], []
-    for start in range(0, count, 2):
-        part = CAPACITY + f"Pages.Outer{start:03}"
-        facts = []
-        for i in range(start, min(start + 2, count)):
-            name = f"hostedOuter{i}"
-            facts.append(f"theorem {name} : Lines.Between hostedTest {i} {i + 1} :=\n"
-                         "  Lines.between_of_test (by decide +kernel)\n")
-            units.append(name)
-        outputs[part] = "module\n" + imports([data]) + header + "\n".join(facts) + end
-        pages.append(part)
+    header = f"\n{SECTION}\nnamespace {target}\nset_option maxHeartbeats 0\nset_option maxRecDepth 100000\n\n"
+    data = (head + f"def hostedTest (k : Nat) := {test} (choices0.domains[k]?.getD [])\n\n"
+            f"theorem hostedCount : choices0.domains.length = {count} := by decide +kernel\n")
+    units = [f"hostedOuter{i}" for i in range(count)]
+    facts = [f"theorem {name} : Lines.Between hostedTest {i} {i + 1} :=\n"
+             "  Lines.between_of_test (by decide +kernel)\n" for i, name in enumerate(units)]
     checked = (f"private theorem hostedAll : choices0.domains.all ({test}) = true := by\n"
                f"  have each : Lines.Between hostedTest 0 {count} := {join(units)}\n"
                "  apply List.all_eq_true.mpr\n  intro d member\n"
                "  obtain ⟨k,hk,rfl⟩ := List.mem_iff_getElem.mp member\n"
                "  simpa [hostedTest, hk] using each k (Nat.zero_le _) (hostedCount ▸ hk)\n\n")
-    outputs[CAPACITY] = ("module\n" + imports([data, *pages]) + header + checked + "theorem impossible " +
-                         signature + "  SelectedRowForms.impossible groups " +
-                         call.replace("(by decide +kernel) idx desc", "hostedAll idx desc"))
+    finish = (checked + "theorem impossible " + signature + "  SelectedRowForms.impossible groups " +
+              call.replace("(by decide +kernel) idx desc", "hostedAll idx desc"))
+    return data, header, facts, finish
+
+
+def capacity_pages(text):
+    data, header, facts, finish = capacity_parts(text, CAPACITY)
+    base = CAPACITY + "Pages.Data"
+    end = f"\nend {CAPACITY}\n"
+    outputs = {base: data + end}
+    for start in range(0, len(facts), 2):
+        part = CAPACITY + f"Pages.Outer{start:03}"
+        outputs[part] = "module\n" + imports([base]) + header + "\n".join(facts[start:start+2]) + end
+    outputs[CAPACITY] = "module\n" + imports(outputs) + header + finish
     return outputs
+
+
+def split_capacity(text):
+    ns = CAPACITY_NS.search(text)
+    if not ns or "  SelectedRowForms.impossible groups " not in text:
+        return text
+    data, _, facts, finish = capacity_parts(text, ns[1])
+    return data + "\n" + "\n".join("private " + f for f in facts) + "\n" + finish
 
 
 def replay_pages(text):
