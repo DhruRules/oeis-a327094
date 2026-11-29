@@ -4,7 +4,7 @@ import hashlib
 import re
 import zipfile
 
-from pages import CAPACITY, CAPACITY_PARTS, RECHECKS, outer_part
+from pages import CAPACITY, CAPACITY_PARTS, RECHECKS, SECOND_CAPACITY, outer_part
 
 SOURCE_SHA = "8b79556ba433bd363f9e28196625cc52aed076174cd34954a362c9916a7f2a52"
 REPO = "DhruRules/oeis-a327094"
@@ -19,7 +19,7 @@ CASES = {
     "h10-row5": "A327094.Run36H10Y4Narrow",
 }
 BASE = ["base-h7", "base-h8-9", "base-h10", "base-h11", "base-h12-13"]
-PRIORITY = {"h9-row5": "A327094.CapacityW16H9Group073806c447bd",
+PRIORITY = {"h9-row5": SECOND_CAPACITY,
             "repair-capacity": CAPACITY + "Pages.Outer000"}
 IMP = re.compile(rb"^(?:public )?(?:meta )?import (A327094(?:\.\w+)*)\s*$", re.M)
 
@@ -61,7 +61,7 @@ class Project:
             part = CAPACITY_PARTS.index(lane)+1
             return sorted(m for m in self.generated if outer_part(m)==part)
         if lane in RECHECKS:
-            return [RECHECKS[lane][0]]
+            return RECHECKS[lane][0]
         original = self.parents(MINIMUM)
         if not set(CASES.values()) <= original or len(original) != 27:
             raise ValueError("Expected all 26 case exclusions and the assembly theorem")

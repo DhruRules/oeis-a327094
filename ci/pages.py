@@ -6,13 +6,19 @@ from split_checks import BETWEEN, split_checks
 CAPACITY = "A327094.CapacityW16H9Group7617e9cf16d3"
 REPLAY = "A327094.Replay.CompactNarrow36H9Y4Planar_814cc2c9cf9f"
 BATCH = "A327094.Joint36H8Y1Planar0032.BatchSet000"
+SECOND_CAPACITY = "A327094.CapacityW16H9Group073806c447bd"
+FIRST_REPLAY = "A327094.Replay.CompactNarrow36H9Y4Planar_abf3d35b010d"
 CAPACITY_PARTS = ("capacity-part-1", "capacity-part-2", "capacity-part-3")
 RECHECKS = {
-    "repair-capacity": (CAPACITY, [CAPACITY + ".impossible"]),
-    "repair-replay": (REPLAY, ["A327094.CompactNarrow36H9Y4Planar0235.impossible",
-                              "A327094.CompactNarrow36H9Y4Planar0236.impossible"]),
-    "repair-base-batch": (BATCH, [BATCH.rsplit(".", 1)[0] + f".range{i}" for i in range(30)]),
+    "repair-capacity": ([CAPACITY], [CAPACITY + ".impossible"]),
+    "repair-replay": ([REPLAY], ["A327094.CompactNarrow36H9Y4Planar0235.impossible",
+                                "A327094.CompactNarrow36H9Y4Planar0236.impossible"]),
+    "repair-base-batch": ([BATCH], [BATCH.rsplit(".", 1)[0] + f".range{i}" for i in range(30)]),
 }
+RECHECKS["repair-audit"] = (
+    [m for modules, _ in RECHECKS.values() for m in modules] + [SECOND_CAPACITY, FIRST_REPLAY],
+    [d for _, decls in RECHECKS.values() for d in decls] + [SECOND_CAPACITY+".impossible",
+        "A327094.CompactNarrow36H9Y4Planar0353.impossible", "A327094.CompactNarrow36H9Y4Planar0354.impossible"])
 SECTION = "@[expose] public section"
 NAMESPACE = re.compile(r"(?ms)^namespace (A327094\.\w+)\n(.*?)^end \1$")
 
