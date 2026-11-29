@@ -5,6 +5,7 @@ from split_checks import BETWEEN, split_checks
 
 CAPACITY = "A327094.CapacityW16H9Group7617e9cf16d3"
 REPLAY = "A327094.Replay.CompactNarrow36H9Y4Planar_814cc2c9cf9f"
+CAPACITY_PARTS = ("capacity-part-1", "capacity-part-2", "capacity-part-3")
 RECHECKS = {
     "repair-capacity": (CAPACITY, [CAPACITY + ".impossible"]),
     "repair-replay": (REPLAY, ["A327094.CompactNarrow36H9Y4Planar0235.impossible",
@@ -25,7 +26,21 @@ def join(names):
     return f"(A327094.Lines.Between.append {join(names[:mid])} {join(names[mid:])})"
 
 
+def outer_part(module):
+    prefix = CAPACITY + "Pages.Outer"
+    if module.startswith(prefix):
+        return (int(module[len(prefix):]) // 2) % (len(CAPACITY_PARTS)+1)
+    return 0
+
+
 CAPACITY_NS = re.compile(r"(?m)^namespace (A327094\.CapacityW\d+H\d+Group[0-9a-f]+(?:Vectors)?)$")
+LIST_COVERAGE = (
+    "private theorem hostedList {α : Type} (xs : List α) (fallback : α) (f : α → Bool) {n : Nat}\n"
+    "    (length : xs.length = n) (each : Lines.Between (fun k => f (xs[k]?.getD fallback)) 0 n) :\n"
+    "    xs.all f = true := by\n"
+    "  apply List.all_eq_true.mpr\n  intro a member\n"
+    "  obtain ⟨k,hk,rfl⟩ := List.mem_iff_getElem.mp member\n"
+    "  simpa [hk] using each k (Nat.zero_le _) (length ▸ hk)\n\n")
 
 
 def capacity_parts(text, target):
@@ -45,11 +60,9 @@ def capacity_parts(text, target):
     units = [f"hostedOuter{i}" for i in range(count)]
     facts = [f"theorem {name} : Lines.Between hostedTest {i} {i + 1} :=\n"
              "  Lines.between_of_test (by decide +kernel)\n" for i, name in enumerate(units)]
-    checked = (f"private theorem hostedAll : choices0.domains.all ({test}) = true := by\n"
-               f"  have each : Lines.Between hostedTest 0 {count} := {join(units)}\n"
-               "  apply List.all_eq_true.mpr\n  intro d member\n"
-               "  obtain ⟨k,hk,rfl⟩ := List.mem_iff_getElem.mp member\n"
-               "  simpa [hostedTest, hk] using each k (Nat.zero_le _) (hostedCount ▸ hk)\n\n")
+    checked = (LIST_COVERAGE + f"private theorem hostedAll : choices0.domains.all ({test}) = true :=\n"
+               f"  hostedList choices0.domains [] _ hostedCount "
+               f"(show Lines.Between hostedTest 0 {count} from {join(units)})\n\n")
     finish = (checked + "theorem impossible " + signature + "  SelectedRowForms.impossible groups " +
               call.replace("(by decide +kernel) idx desc", "hostedAll idx desc"))
     return data, header, facts, finish
@@ -92,13 +105,23 @@ def split_second_placements(page, data):
         f"private def hostedPair (i j : Nat) :=\n"
         f"  SelectedRowForms.exhausts (W := {width}) (h := {height}) (r := budgets) {indices} {rest}\n"
         f"    (AlignedRowForms.meet {height} (choices0.domains[i]?.getD []) (choices1.domains[j]?.getD []))\n\n"
-        f"private theorem hostedSecondCount : choices1.domains.length = {count} := by decide +kernel\n\n"
-        "private theorem hostedList {α : Type} (xs : List α) (fallback : α) (f : α → Bool) {n : Nat}\n"
-        "    (length : xs.length = n) (each : Lines.Between (fun k => f (xs[k]?.getD fallback)) 0 n) :\n"
-        "    xs.all f = true := by\n"
-        "  apply List.all_eq_true.mpr\n  intro a member\n"
-        "  obtain ⟨k,hk,rfl⟩ := List.mem_iff_getElem.mp member\n"
-        "  simpa [hk] using each k (Nat.zero_le _) (length ▸ hk)\n\n")
+        f"private theorem hostedSecondCount : choices1.domains.length = {count} := by decide +kernel\n\n" +
+        LIST_COVERAGE +
+        "private theorem hostedNext {W h : Nat} {r : DomainMatrix.Relation} (indices : List Nat)\n"
+        "    (piece : SelectedRowForms.Options W h r) (rest : List (SelectedRowForms.Options W h r))\n"
+        "    (d : List Nat) (n : Nat) (length : piece.domains.length = n)\n"
+        "    (checked : Lines.Between (fun j => SelectedRowForms.exhausts indices rest\n"
+        "      (AlignedRowForms.meet h d (piece.domains[j]?.getD []))) 0 n) :\n"
+        "    SelectedRowForms.exhausts indices (piece :: rest) d = true := by\n"
+        "  apply Bool.or_eq_true_iff.mpr\n"
+        "  exact Or.inr (hostedList piece.domains [] _ length checked)\n\n"
+        "private theorem hostedSingle {f : Nat → Bool} {k : Nat} (ok : f k = true) :\n"
+        "    Lines.Between f k (k+1) := by\n"
+        "  intro j lo hi\n  have same : j = k := by omega\n  simpa only [same] using ok\n\n"
+        f"private theorem hostedOuterOfPairs (i : Nat) (pairs : Lines.Between (hostedPair i) 0 {count}) :\n"
+        "    Lines.Between hostedTest i (i+1) :=\n"
+        f"  hostedSingle (f := hostedTest) (k := i) (hostedNext {indices} choices1 {rest}\n"
+        f"    (choices0.domains[i]?.getD []) {count} hostedSecondCount pairs)\n\n")
     declaration = re.compile(r"theorem hostedOuter(\d+) : Lines.Between hostedTest (\d+) (\d+) :=\n"
                              r"  Lines.between_of_test \(by decide \+kernel\)")
     def factor(match):
@@ -111,11 +134,8 @@ def split_second_placements(page, data):
             chunks.append(f"private theorem {name} : Lines.Between (hostedPair {i}) {lo} {min(lo+4,count)} :=\n"
                           "  Lines.between_of_test (by decide +kernel)")
             names.append(name)
-        chunks.append(f"theorem hostedOuter{i} : Lines.Between hostedTest {i} {end} := by\n"
-                      f"  have pairs : Lines.Between (hostedPair {i}) 0 {count} := {join(names)}\n"
-                      f"  intro k lo hi\n  have eq : k = {i} := by omega\n  subst k\n"
-                      "  apply Bool.or_eq_true_iff.mpr\n"
-                      "  exact Or.inr (hostedList choices1.domains [] _ hostedSecondCount pairs)")
+        chunks.append(f"theorem hostedOuter{i} : Lines.Between hostedTest {i} {end} :=\n"
+                      f"  hostedOuterOfPairs {i} {join(names)}")
         return "\n\n".join(chunks)
     converted, hits = declaration.subn(factor, "theorem hostedOuter" + original)
     if not hits:

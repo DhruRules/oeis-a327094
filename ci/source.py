@@ -4,7 +4,7 @@ import hashlib
 import re
 import zipfile
 
-from pages import CAPACITY, RECHECKS
+from pages import CAPACITY, CAPACITY_PARTS, RECHECKS, outer_part
 
 SOURCE_SHA = "8b79556ba433bd363f9e28196625cc52aed076174cd34954a362c9916a7f2a52"
 REPO = "DhruRules/oeis-a327094"
@@ -57,6 +57,9 @@ class Project:
         return self.deps[name]
 
     def roots(self, lane):
+        if lane in CAPACITY_PARTS:
+            part = CAPACITY_PARTS.index(lane)+1
+            return sorted(m for m in self.generated if outer_part(m)==part)
         if lane in RECHECKS:
             return [RECHECKS[lane][0]]
         original = self.parents(MINIMUM)

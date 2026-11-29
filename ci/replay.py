@@ -11,7 +11,7 @@ import time
 import zlib
 
 from checkpoints import Checkpoints, files
-from pages import CAPACITY, RECHECKS, prepare, split_capacity, split_second_placements
+from pages import CAPACITY, CAPACITY_PARTS, RECHECKS, outer_part, prepare, split_capacity, split_second_placements
 from source import EXACT, MINIMUM, PRIORITY, REPO, TAG, Project
 from split_checks import split_checks
 
@@ -78,6 +78,8 @@ def compile_one(project, m, mb, deadline, small_checks=False):
 
 
 def reservation(project,m):
+    if m.startswith(CAPACITY+"Pages.Outer"):
+        return 6200
     n = project.sizes[m]
     if n>85000:
         return 9600
@@ -91,8 +93,13 @@ def audit(project, lane, roots):
         source = (project.root/"AuditMinimum.lean").read_text()
         expected = {"A327094.full_minimum","A327094.eleventhTerm_eq_37"}
     else:
-        expected = (set(RECHECKS[lane][1]) if lane in RECHECKS else
-                    {m+".excluded" for m in roots if re.search(r"36H\d",m)})
+        if lane in CAPACITY_PARTS:
+            expected = {CAPACITY+"."+name for m in roots
+                        for name in re.findall(r"(?m)^theorem (hostedOuter\d+) :",project.path(m).read_text())}
+        elif lane in RECHECKS:
+            expected = set(RECHECKS[lane][1])
+        else:
+            expected = {m+".excluded" for m in roots if re.search(r"36H\d",m)}
         source = "module\n" + "".join("import "+m+"\n" for m in roots)
         source += "".join(f"#check {d}\n#print axioms {d}\n" for d in sorted(expected))
     run = subprocess.run(["lean","-j1","--stdin"],input=source,text=True,env=lean_env(),
@@ -150,7 +157,8 @@ def run(project, lane, minutes):
     initial = len(done)
     locally_checked = 0
     start = last_saved = last_log = time.monotonic()
-    next_exchange = start + 18*60
+    exchange_seconds = (4 if lane=="repair-capacity" or lane in CAPACITY_PARTS else 18)*60
+    next_exchange = start + exchange_seconds
     cutoff = start+60*minutes
     deadline = cutoff+12*60
     failures = {}
@@ -158,7 +166,7 @@ def run(project, lane, minutes):
     with ThreadPoolExecutor(3) as pool:
         while active or ready or queued:
             now = time.monotonic()
-            stop = bool(failures) and (lane in RECHECKS or lane=="final")
+            stop = bool(failures) and (lane in RECHECKS or lane in CAPACITY_PARTS or lane=="final")
             if now >= next_exchange and not active and now < cutoff and not stop:
                 checkpoints.publish(fresh)
                 fresh = []
@@ -171,7 +179,7 @@ def run(project, lane, minutes):
                 queued = [m for m in queued if m not in done]
                 ready = {m for m in required-done-set(queued)-failures.keys() if parents[m]<=done}
                 last_saved = time.monotonic()
-                next_exchange = last_saved + 18*60
+                next_exchange = last_saved + exchange_seconds
                 if received:
                     print(f"{lane} reused {len(received)} newly checked modules from the other hosted jobs",flush=True)
             if now < cutoff and now < next_exchange and not stop:
@@ -181,7 +189,7 @@ def run(project, lane, minutes):
                     retried.add(m)
                 if not queued:
                     budget = 13200-sum(size for _,size in active.values())
-                    for m in sorted(ready,key=lambda m:(m not in early,-len(children[m]),
+                    for m in sorted(ready,key=lambda m:(m not in early,lane=="repair-capacity" and outer_part(m)!=0,-len(children[m]),
                                                        project.sizes[m]//8192,lane_order[m],m)):
                         size = 13000 if m==priority else reservation(project,m)
                         if len(active)>=3 or budget<3600:
